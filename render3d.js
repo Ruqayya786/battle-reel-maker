@@ -1,0 +1,93 @@
+// The 3D stage: loads the figures into the graphics card and draws them with sun, shadows and haze (WebGL 2).
+const M4 = {
+  mul(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]; return o },
+  persp(fov, asp, n, f) { const t = 1 / Math.tan(fov / 2), o = new Float32Array(16); o[0] = t / asp; o[5] = t; o[10] = (f + n) / (n - f); o[11] = -1; o[14] = 2 * f * n / (n - f); return o },
+  ortho(l, r, b, t, n, f) { const o = new Float32Array(16); o[0] = 2 / (r - l); o[5] = 2 / (t - b); o[10] = -2 / (f - n); o[12] = -(r + l) / (r - l); o[13] = -(t + b) / (t - b); o[14] = -(f + n) / (f - n); o[15] = 1; return o },
+  look(e, c, u) { const z = V3.unit(V3.sub(e, c)), x = V3.unit(V3.cross(u, z)), y = V3.cross(z, x); return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -V3.dot(x, e), -V3.dot(y, e), -V3.dot(z, e), 1]) },
+  apply(m, p) { const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15]; return [(m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / w, (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / w, (m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]) / w, w] }
+};
+const V3 = { sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]], mul: (a, k) => [a[0] * k, a[1] * k, a[2] * k], dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit(a) { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l] } };
+const PART = Object.fromEntries(MODELS.parts.map((n, i) => [n, 1 << i])), parts = (...names) => names.reduce((a, n) => a | PART[n], 0) >>> 0;
+
+class Stage {
+  constructor(width, height, shadowSize = 4096) {
+    this.canvas = document.createElement('canvas'); this.canvas.width = width; this.canvas.height = height; this.w = width; this.h = height;
+    const g = this.gl = this.canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance', preserveDrawingBuffer: true }); if (!g) throw Error('3D graphics are not available in this browser.');
+    const info = g.getExtension('WEBGL_debug_renderer_info'); this.slow = /swiftshader|llvmpipe|softpipe|basic render|software/i.test(info ? g.getParameter(info.UNMASKED_RENDERER_WEBGL) : ''); // drawn by the processor, without a graphics card
+    this.programs = {}; this.models = {}; this.shadowSize = Math.min(shadowSize, g.getParameter(g.MAX_TEXTURE_SIZE)); this.makeShadowMap(); this.loadModels();
+  }
+  program(name, vs, fs) {
+    const g = this.gl, p = g.createProgram(); for (const [t, s] of [[g.VERTEX_SHADER, vs], [g.FRAGMENT_SHADER, fs]]) { const h = g.createShader(t); g.shaderSource(h, s); g.compileShader(h); if (!g.getShaderParameter(h, g.COMPILE_STATUS)) throw Error(name + ' shader: ' + g.getShaderInfoLog(h)); g.attachShader(p, h) }
+    g.linkProgram(p); if (!g.getProgramParameter(p, g.LINK_STATUS)) throw Error(name + ' program: ' + g.getProgramInfoLog(p)); const u = {}; for (let i = 0, n = g.getProgramParameter(p, g.ACTIVE_UNIFORMS); i < n; i++) { const a = g.getActiveUniform(p, i); u[a.name] = g.getUniformLocation(p, a.name) } return this.programs[name] = { p, u };
+  }
+  makeShadowMap() {
+    const g = this.gl, s = this.shadowSize, t = this.shadowTex = g.createTexture(); g.bindTexture(g.TEXTURE_2D, t); g.texStorage2D(g.TEXTURE_2D, 1, g.DEPTH_COMPONENT24, s, s);
+    for (const [k, v] of [[g.TEXTURE_MIN_FILTER, g.LINEAR], [g.TEXTURE_MAG_FILTER, g.LINEAR], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE], [g.TEXTURE_COMPARE_MODE, g.COMPARE_REF_TO_TEXTURE], [g.TEXTURE_COMPARE_FUNC, g.LEQUAL]]) g.texParameteri(g.TEXTURE_2D, k, v);
+    this.shadowFb = g.createFramebuffer(); g.bindFramebuffer(g.FRAMEBUFFER, this.shadowFb); g.framebufferTexture2D(g.FRAMEBUFFER, g.DEPTH_ATTACHMENT, g.TEXTURE_2D, t, 0); g.drawBuffers([g.NONE]); g.readBuffer(g.NONE); g.bindFramebuffer(g.FRAMEBUFFER, null);
+  }
+  loadModels() {
+    const g = this.gl, bin = Uint8Array.from(atob(MODELS.data), c => c.charCodeAt(0)); this.program('figure', VS_FIGURE, FS_FIGURE); this.program('figureShadow', VS_FIGURE, FS_DEPTH);
+    for (const m of MODELS.models) {
+      const lods = m.lods.map(([vo, vn, io, inn]) => { const vb = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, vb); g.bufferData(g.ARRAY_BUFFER, bin.subarray(vo, vo + vn * 16), g.STATIC_DRAW); const ib = g.createBuffer(); g.bindVertexArray(null); g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, ib); g.bufferData(g.ELEMENT_ARRAY_BUFFER, bin.subarray(io, io + inn * 2), g.STATIC_DRAW); return { vb, ib, count: inn, vao: g.createVertexArray(), inst: g.createBuffer() } });
+      for (const l of lods) {
+        g.bindVertexArray(l.vao); g.bindBuffer(g.ARRAY_BUFFER, l.vb); const S = 16; g.enableVertexAttribArray(0); g.vertexAttribPointer(0, 3, g.SHORT, true, S, 0); g.enableVertexAttribArray(1); g.vertexAttribIPointer(1, 2, g.UNSIGNED_BYTE, S, 6); g.enableVertexAttribArray(2); g.vertexAttribPointer(2, 3, g.BYTE, true, S, 8); g.enableVertexAttribArray(3); g.vertexAttribPointer(3, 1, g.UNSIGNED_BYTE, true, S, 11); g.enableVertexAttribArray(4); g.vertexAttribIPointer(4, 2, g.UNSIGNED_BYTE, S, 12); g.enableVertexAttribArray(5); g.vertexAttribPointer(5, 1, g.UNSIGNED_BYTE, true, S, 14);
+        g.bindBuffer(g.ARRAY_BUFFER, l.inst); const I = 64; for (let k = 0; k < 4; k++) { g.enableVertexAttribArray(6 + k); if (k === 2) g.vertexAttribIPointer(8, 4, g.UNSIGNED_INT, I, 32); else g.vertexAttribPointer(6 + k, 4, g.FLOAT, false, I, k * 16); g.vertexAttribDivisor(6 + k, 1) } g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, l.ib);
+      }
+      g.bindVertexArray(null); this.models[m.name] = { ...m, lods, pose: null, start: null, rigid: !m.bones.length };
+    }
+  }
+  setPoses(name, clips) { const g = this.gl, m = this.models[name], b = bakePoses(m.bones, clips), t = g.createTexture(); g.activeTexture(g.TEXTURE0); g.bindTexture(g.TEXTURE_2D, t); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA32F, b.width, b.rows, 0, g.RGBA, g.FLOAT, b.data); for (const [k, v] of [[g.TEXTURE_MIN_FILTER, g.NEAREST], [g.TEXTURE_MAG_FILTER, g.NEAREST], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, k, v); m.pose = t; m.start = b.start }
+
+  // crowd: list of { model, lod, data (ArrayBuffer), count }
+  fill(model, lod, buffer, count) { const g = this.gl, l = this.models[model].lods[lod]; g.bindBuffer(g.ARRAY_BUFFER, l.inst); g.bufferData(g.ARRAY_BUFFER, new Uint8Array(buffer, 0, count * 64), g.DYNAMIC_DRAW); l.n = count }
+  drawFigures(which, view, lodShift = 0) {
+    const g = this.gl, { p, u } = this.programs[which]; g.useProgram(p); g.uniformMatrix4fv(u.uVP, false, view.vp); g.uniform1f(u.uTime, this.env.time); this.light(u);
+    for (const name in this.models) { const m = this.models[name]; g.activeTexture(g.TEXTURE0); if (m.pose) g.bindTexture(g.TEXTURE_2D, m.pose); g.uniform1i(u.uPose, 0); g.uniform1f(u.uScale, m.scale); g.uniform1f(u.uRigid, m.pose ? 0 : 1); if (u.uKind) g.uniform1f(u.uKind, name === 'elephant' ? 2 : 0); if (u.uFar) g.uniform1f(u.uFar, this.env.far || 0); for (const l of m.lods) if (l.n) { g.bindVertexArray(l.vao); g.drawElementsInstanced(g.TRIANGLES, l.count, g.UNSIGNED_SHORT, 0, l.n) } } g.bindVertexArray(null);
+  }
+  light(u) {
+    const g = this.gl, e = this.env; g.uniform3fv(u.uEye, e.eye); g.uniform3fv(u.uSun, e.sun); g.uniform3fv(u.uSunColor, e.sunColor); g.uniform3fv(u.uSkyTop, e.skyTop); g.uniform3fv(u.uSkyLow, e.skyLow); g.uniform3fv(u.uBounce, e.bounce); g.uniform1f(u.uHaze, e.haze); if (u.uTime) g.uniform1f(u.uTime, e.time);
+    if (u.uShadow) { g.activeTexture(g.TEXTURE3); g.bindTexture(g.TEXTURE_2D, this.shadowTex); g.uniform1i(u.uShadow, 3); g.uniformMatrix4fv(u.uShadowM, false, e.shadowM); g.uniform2f(u.uShadowPx, 1.6 / this.shadowSize, 0) }
+  }
+}
+
+// ---- ground, sky, dust and the full picture ----
+function tileNoise(size, cells, rand) { // smooth noise that repeats without a seam
+  const g = Float32Array.from({ length: cells * cells }, rand), o = new Float32Array(size * size), xi = new Int32Array(size), xf = new Float32Array(size); for (let x = 0; x < size; x++) { const p = x / size * cells; xi[x] = p | 0; const f = p - xi[x]; xf[x] = f * f * (3 - 2 * f) }
+  for (let y = 0, i = 0; y < size; y++) { const a = xi[y] * cells, b = (xi[y] + 1) % cells * cells, v = xf[y]; for (let x = 0; x < size; x++, i++) { const l = xi[x], r = (l + 1) % cells, u = xf[x], t = g[a + l] + (g[a + r] - g[a + l]) * u, q = g[b + l] + (g[b + r] - g[b + l]) * u; o[i] = t + (q - t) * v } } return o;
+}
+const linear = c => c.map(v => Math.pow(v / 255, 2.2));
+const SOIL = { // dark, middle and light soil, grass, how green it is
+  steppe: [[126, 101, 70], [163, 135, 97], [188, 161, 121], [142, 129, 84], .28], plain: [[128, 107, 78], [166, 142, 106], [190, 167, 130], [132, 124, 82], .24], desert: [[150, 116, 82], [184, 150, 109], [207, 176, 135], [146, 130, 90], .06],
+  green: [[104, 94, 66], [128, 119, 84], [152, 143, 106], [88, 101, 60], .95], snow: [[178, 186, 196], [214, 220, 228], [240, 243, 247], [150, 146, 120], .10]
+};
+Stage.prototype.texture = function (size, data, mip = true) { const g = this.gl, t = g.createTexture(); g.activeTexture(g.TEXTURE0); g.bindTexture(g.TEXTURE_2D, t); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, size, size, 0, g.RGBA, g.UNSIGNED_BYTE, data); if (mip) g.generateMipmap(g.TEXTURE_2D); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, mip ? g.LINEAR_MIPMAP_LINEAR : g.LINEAR); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.LINEAR); const e = g.getExtension('EXT_texture_filter_anisotropic'); if (e && mip) g.texParameterf(g.TEXTURE_2D, e.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, g.getParameter(e.MAX_TEXTURE_MAX_ANISOTROPY_EXT))); return t };
+Stage.prototype.makeWorld = function (sc) {
+  const g = this.gl, rand = rng([...sc.title].reduce((a, c) => a * 31 + c.charCodeAt(0) | 0, 7)), N = 1024;
+  if (this.land) { for (const t of [this.detail, this.relief, this.puffTex]) g.deleteTexture(t); for (const v of [this.land.vao, this.quad, this.puffs.vao]) g.deleteVertexArray(v); for (const b of [this.land.vb, this.land.ib, this.quadBuf, this.puffs.buf]) g.deleteBuffer(b) } else { this.program('ground', VS_GROUND, FS_GROUND); this.program('sky', VS_SKY, FS_SKY); this.program('puff', VS_PUFF, FS_PUFF) }
+  const fine = new Float32Array(N * N), mid = new Float32Array(N * N), wide = new Float32Array(N * N), add = (o, a, k) => { for (let i = 0; i < o.length; i++) o[i] += (a[i] - .5) * k };
+  [[29, .5], [61, .75], [127, .85], [256, .8], [512, .6]].forEach(([c, k]) => add(fine, tileNoise(N, c, rand), k)); [[5, 1], [11, .75], [23, .5], [47, .34], [97, .22]].forEach(([c, k]) => add(mid, tileNoise(N, c, rand), k)); [[4, 1], [9, .8], [19, .55], [41, .3]].forEach(([c, k]) => add(wide, tileNoise(N, c, rand), k)); const speck = tileNoise(N, 211, rand), sp2 = tileNoise(N, 97, rand);
+  const A = new Uint8Array(N * N * 4), R = new Uint8Array(N * N * 4), at = (o, x, y) => o[(y & N - 1) * N + (x & N - 1)]; for (let y = 0, i = 0; y < N; y++) for (let x = 0; x < N; x++, i++) { A[i * 4] = clamp(128 + fine[i] * 118, 0, 255); A[i * 4 + 1] = clamp(128 + mid[i] * 128, 0, 255); A[i * 4 + 2] = clamp(128 + wide[i] * 128, 0, 255); A[i * 4 + 3] = clamp((speck[i] * .7 + sp2[i] * .3) * 255, 0, 255); const hx = at(fine, x + 1, y) - at(fine, x - 1, y) + (at(mid, x + 2, y) - at(mid, x - 2, y)) * .8, hy = at(fine, x, y + 1) - at(fine, x, y - 1) + (at(mid, x, y + 2) - at(mid, x, y - 2)) * .8; R[i * 4] = clamp(128 + hx * 210, 0, 255); R[i * 4 + 1] = clamp(128 + hy * 210, 0, 255); R[i * 4 + 3] = 255 }
+  this.detail = this.texture(N, A); this.relief = this.texture(N, R);
+  const P = 256, D = new Uint8Array(P * P * 4), n1 = tileNoise(P, 5, rand), n2 = tileNoise(P, 11, rand), n3 = tileNoise(P, 25, rand), n4 = tileNoise(P, 53, rand); for (let y = 0, i = 0; y < P; y++) for (let x = 0; x < P; x++, i++) { const r = Math.hypot(x - 128, y - 128) / 128, n = n1[i] * .42 + n2[i] * .30 + n3[i] * .18 + n4[i] * .10, a = clamp((1 - r * r * 1.05) * 1.25 + (n - .5) * 2.1 - .16, 0, 1); D[i * 4] = clamp(n * 330 - 40, 0, 255); D[i * 4 + 3] = a * a * (3 - 2 * a) * 255 } this.puffTex = this.texture(P, D);
+  // land: flat where the armies meet, low hills far away
+  const v = [], ix = [], rings = [0, 30, 60, 100, 150, 200, 250, 300, 360, 430, 520, 640, 800, 1000, 1300, 1700, 2300], S = 128, hill = tileNoise(64, 7, rand), hill2 = tileNoise(64, 17, rand), high = sc.terrain === 'desert' ? 1.15 : sc.terrain === 'plain' ? .30 : .8, H = (r, a) => { if (r < 330) return 0; const x = (Math.cos(a) * r / 1500 * 32 + 32) & 63, y = (Math.sin(a) * r / 1500 * 32 + 32) & 63, k = smooth(clamp((r - 330) / 700, 0, 1)); return (hill[y * 64 + x] * 46 + hill2[y * 64 + x] * 16 - 14) * k * high };
+  rings.forEach(r => { for (let i = 0; i <= S; i++) { const a = i / S * Math.PI * 2, q = r || .01, e = 8, h = H(q, a), hr = H(q + e, a), ha = H(q, a + e / Math.max(q, e)), nx = -(hr - h) / e, nt = -(ha - h) / e, c = Math.cos(a), s = Math.sin(a), N3 = V3.unit([nx * c - nt * s, 1, nx * s + nt * c]); v.push(q * c, h, q * s, ...N3) } }); for (let r = 0; r < rings.length - 1; r++) for (let i = 0; i < S; i++) { const a = r * (S + 1) + i, b = a + S + 1; ix.push(a, a + 1, b, a + 1, b + 1, b) }
+  const vb = g.createBuffer(), ib = g.createBuffer(), L = this.land = { vao: g.createVertexArray(), n: ix.length, vb, ib }; g.bindVertexArray(L.vao); g.bindBuffer(g.ARRAY_BUFFER, vb); g.bufferData(g.ARRAY_BUFFER, new Float32Array(v), g.STATIC_DRAW); g.enableVertexAttribArray(0); g.vertexAttribPointer(0, 3, g.FLOAT, false, 24, 0); g.enableVertexAttribArray(1); g.vertexAttribPointer(1, 3, g.FLOAT, false, 24, 12); g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, ib); g.bufferData(g.ELEMENT_ARRAY_BUFFER, new Uint16Array(ix), g.STATIC_DRAW);
+  const quad = this.quadBuf = g.createBuffer(); this.quad = g.createVertexArray(); g.bindVertexArray(this.quad); g.bindBuffer(g.ARRAY_BUFFER, quad); g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), g.STATIC_DRAW); g.enableVertexAttribArray(0); g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
+  this.puffs = { vao: g.createVertexArray(), buf: g.createBuffer() }; g.bindVertexArray(this.puffs.vao); g.bindBuffer(g.ARRAY_BUFFER, quad); g.enableVertexAttribArray(0); g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0); g.bindBuffer(g.ARRAY_BUFFER, this.puffs.buf); for (let k = 0; k < 3; k++) { g.enableVertexAttribArray(1 + k); g.vertexAttribPointer(1 + k, 4, g.FLOAT, false, 48, k * 16); g.vertexAttribDivisor(1 + k, 1) } g.bindVertexArray(null);
+  const soil = SOIL[sc.terrain] || SOIL.steppe; this.soil = [linear(soil[0]), linear(soil[1]), linear(soil[2]), linear(soil[3]), soil[4]]; this.heightAt = (x, z) => H(Math.hypot(x, z), (Math.atan2(z, x) + Math.PI * 2) % (Math.PI * 2));
+};
+// view: { eye, at, fov, near, far, reach }; puffs: Float32Array (12 numbers each, far ones first)
+Stage.prototype.paint = function (view, env, river, puffs, puffCount) {
+  const g = this.gl, e = this.env = env; e.eye = view.eye;
+  // the sun's own camera covers the ground that is in view
+  const r = view.reach, c = view.focus, up = Math.abs(e.sun[1]) > .95 ? [1, 0, 0] : [0, 1, 0], L = M4.look(V3.add(c, V3.mul(e.sun, 420)), c, up), step = 2 * r / this.shadowSize, o = M4.apply(L, [0, 0, 0]), snap = [o[0] % step, o[1] % step]; e.shadowM = M4.mul(M4.ortho(-r + snap[0], r + snap[0], -r + snap[1], r + snap[1], 60, 900), L);
+  g.enable(g.DEPTH_TEST); g.depthMask(true); g.disable(g.BLEND); g.bindFramebuffer(g.FRAMEBUFFER, this.shadowFb); g.viewport(0, 0, this.shadowSize, this.shadowSize); g.clear(g.DEPTH_BUFFER_BIT); g.enable(g.POLYGON_OFFSET_FILL); g.polygonOffset(1.6, 3); this.drawFigures('figureShadow', { vp: e.shadowM }); g.disable(g.POLYGON_OFFSET_FILL); g.bindFramebuffer(g.FRAMEBUFFER, null);
+  const V = M4.look(view.eye, view.at, [0, 1, 0]), P = M4.persp(view.fov, this.w / this.h, view.near, view.far), vp = this.vp = M4.mul(P, V); g.viewport(0, 0, this.w, this.h); g.clearColor(0, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT);
+  this.drawFigures('figure', { vp });
+  let p = this.programs.ground; g.useProgram(p.p); this.light(p.u); g.uniformMatrix4fv(p.u.uVP, false, vp); g.activeTexture(g.TEXTURE1); g.bindTexture(g.TEXTURE_2D, this.detail); g.uniform1i(p.u.uDetail, 1); g.activeTexture(g.TEXTURE2); g.bindTexture(g.TEXTURE_2D, this.relief); g.uniform1i(p.u.uRelief, 2); ['uSoilA', 'uSoilB', 'uSoilC', 'uGrass'].forEach((n, i) => g.uniform3fv(p.u[n], this.soil[i])); g.uniform1f(p.u.uGreen, this.soil[4]); g.uniform4fv(p.u.uRiver, river); g.bindVertexArray(this.land.vao); g.drawElements(g.TRIANGLES, this.land.n, g.UNSIGNED_SHORT, 0);
+  p = this.programs.sky; g.useProgram(p.p); this.light(p.u); const R = V.slice(); R[12] = R[13] = R[14] = 0; g.uniformMatrix4fv(p.u.uInv, false, M4.invert(M4.mul(P, R))); g.uniform1i(p.u.uDetail, 1); g.bindVertexArray(this.quad); g.depthFunc(g.LEQUAL); g.drawArrays(g.TRIANGLE_STRIP, 0, 4); g.depthFunc(g.LESS);
+  if (puffCount) { p = this.programs.puff; g.useProgram(p.p); this.light(p.u); g.uniformMatrix4fv(p.u.uVP, false, vp); g.uniform3f(p.u.uRight, V[0], V[4], V[8]); g.uniform3f(p.u.uUp, V[1], V[5], V[9]); g.activeTexture(g.TEXTURE2); g.bindTexture(g.TEXTURE_2D, this.puffTex); g.uniform1i(p.u.uPuff, 2); g.bindBuffer(g.ARRAY_BUFFER, this.puffs.buf); g.bufferData(g.ARRAY_BUFFER, puffs.subarray(0, puffCount * 12), g.DYNAMIC_DRAW); g.bindVertexArray(this.puffs.vao); g.enable(g.BLEND); g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA); g.depthMask(false); g.drawArraysInstanced(g.TRIANGLE_STRIP, 0, 4, puffCount); g.depthMask(true); g.disable(g.BLEND) }
+  g.bindVertexArray(null);
+};
+M4.invert = m => { const [a, b, c, d, e, f, g, h, i, j, k, l, n, o, p, q] = m, A = a * f - b * e, B = a * g - c * e, C = a * h - d * e, D = b * g - c * f, E = b * h - d * f, F = c * h - d * g, G = i * o - j * n, H = i * p - k * n, I = i * q - l * n, J = j * p - k * o, K = j * q - l * o, L = k * q - l * p, z = 1 / (A * L - B * K + C * J + D * I - E * H + F * G); return new Float32Array([(f * L - g * K + h * J) * z, (c * K - b * L - d * J) * z, (o * F - p * E + q * D) * z, (k * E - j * F - l * D) * z, (g * I - e * L - h * H) * z, (a * L - c * I + d * H) * z, (p * C - n * F - q * B) * z, (i * F - k * C + l * B) * z, (e * K - f * I + h * G) * z, (b * I - a * K - d * G) * z, (n * E - o * C + q * A) * z, (j * C - i * E - l * A) * z, (f * H - e * J - g * G) * z, (a * J - b * H + c * G) * z, (o * B - n * D - p * A) * z, (i * D - j * B + k * A) * z]) };

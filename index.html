@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Battle Reel Maker</title>
+<meta name="claude:search" content="A simple chat-style tool that turns the name of a battle into a finished vertical 3D battle film. It writes a battle file (.md) with the armies, leaders, numbers and steps of the battle, lets you check and change it, then a drone-style camera flies over thousands of 3D soldiers, horses, elephants and cannons, with labels, troop counts and drums, and gives an MP4 to download. Also known as a battle reel maker or 3D history video generator.">
+<style>
+@font-face{font-family:"Barlow Condensed";font-weight:500;src:url(barlow-condensed-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:"Barlow Condensed";font-weight:600;src:url(barlow-condensed-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"Barlow Condensed";font-weight:700;src:url(barlow-condensed-latin-700-normal.woff2) format("woff2")}
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1c1b1a);--ink:light-dark(#1d1b19,#f1efec);--mute:light-dark(#69645e,#aaa49c);--soft:light-dark(#f3f1ee,#2b2927);--line:light-dark(#d9d5cf,#45413d);--err:light-dark(#a5281b,#ff9b8c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}body{margin:0;min-height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Segoe UI",sans-serif;overflow-x:clip}
+header{padding:14px 20px;font-weight:600}main{flex:1;width:100%;max-width:752px;margin:auto;padding:16px 16px 8px}h1{font-size:30px;line-height:1.15;font-weight:600;text-align:center;margin:0 0 20px}
+.sug{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}.sug button{background:none;border:1px solid var(--line);color:inherit;font-weight:500}
+body.empty main{flex:0 0 auto;margin:auto auto 0}body.empty footer{position:static;margin-bottom:auto}body:not(.empty) .hello{display:none}
+.me{margin:0 0 18px auto;width:fit-content;max-width:85%;background:var(--soft);padding:10px 16px;border-radius:18px;white-space:pre-wrap;overflow-wrap:anywhere}
+.ans:last-child{margin-bottom:0}.ans{margin-bottom:36px;display:flex;flex-wrap:wrap;align-items:flex-end;gap:18px}canvas,video{display:block;height:clamp(400px,calc(100dvh - 150px),920px);max-width:100%;aspect-ratio:9/16;border-radius:14px;background:#17110c;object-fit:contain}
+.side{display:flex;flex-direction:column;align-items:flex-start;gap:10px;flex:1 1 220px;color:var(--mute);font-size:14px}.st{color:var(--ink);font-size:16px;font-variant-numeric:tabular-nums}
+.bar{height:6px;width:min(300px,100%);background:var(--soft);border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--ink)}
+.err{color:var(--err)}.err:empty{display:none}
+.card{flex:1 1 100%;display:flex;flex-direction:column;gap:12px}.card p,.ans>p{margin:0}.ans>p{flex:1 1 100%;max-width:62ch;color:var(--mute)}.ans>.st{flex:1 1 100%}.note{color:var(--mute);font-size:14px;border-left:3px solid var(--line);padding-left:10px}.card a{color:inherit}
+.file{flex:none;width:100%;min-height:340px;resize:vertical;border:1px solid var(--line);border-radius:14px;padding:14px;background:var(--soft);font:13px/1.55 ui-monospace,Consolas,monospace;white-space:pre;overflow:auto}.file:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--mute);font-size:14px}.row button{font-size:16px}.more button{font-size:14px;min-height:38px;padding:0 14px}
+footer{position:sticky;bottom:0;background:var(--bg);padding:6px 16px 12px}form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:4px 8px;max-width:752px;margin:auto;border:1px solid var(--line);border-radius:28px;padding:6px 6px 6px 18px;background:var(--bg)}form:focus-within{border-color:var(--mute)}
+textarea{flex:1 1 260px;border:0;outline:0;resize:none;background:none;color:inherit;font:inherit;padding:10px 0}textarea::placeholder{color:var(--mute)}
+.ctl{display:flex;gap:8px;margin-left:auto}#attach,.md{background:none;border:1px solid var(--line);color:var(--ink);font-weight:500}@media(max-width:640px){form{padding-left:12px;border-radius:24px}textarea{flex-basis:100%;padding-left:6px}.ctl{width:100%;flex-wrap:wrap}.ctl>*{padding:0 13px!important}#go{margin-left:auto;padding:0 22px!important}}
+select,button{flex:none;white-space:nowrap;font:inherit;min-height:44px;border-radius:22px;padding:0 18px;cursor:pointer}select{border:1px solid var(--line);background:var(--bg);color:inherit}
+button{border:0;background:var(--ink);color:var(--bg);font-weight:600}button:disabled{opacity:.4;cursor:default}:is(button,select):focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+</style></head><body class="empty">
+<header>Battle Reel Maker</header>
+<main><div class="hello"><h1>Which battle should we turn into a reel?</h1><div class="sug"><button type="button">First Battle of Panipat</button><button type="button">Battle of Manzikert</button><button type="button">Battle of Gaugamela</button></div></div><div id="list" aria-live="polite"></div></main>
+<footer><form id="f"><textarea id="prompt" rows="1" maxlength="40000" placeholder="Type a battle name or attach a .md file" aria-label="Prompt"></textarea><input type="file" id="file" accept=".md,.txt,text/markdown" hidden><div class="ctl"><button type="button" id="attach">Attach .md</button><select id="look" aria-label="Style"><option value="3d">3D film</option><option value="map">Map</option></select><select id="len" aria-label="Video length"><option value="30">30 seconds</option><option value="20">20 seconds</option></select><button id="go">Create</button></div></form></footer>
+<script src="mp4-muxer.js"></script><script src="battles.js"></script><script src="more-battles.js"></script><script src="tactics.js"></script><script src="terrain.js"></script><script src="troops.js"></script><script src="engine.js"></script><script src="sound.js"></script><script src="video.js"></script><script src="battlefile.js"></script><script src="models.js"></script><script src="poses.js"></script><script src="shaders.js"></script><script src="render3d.js"></script><script src="film.js"></script><script src="facts.js"></script><script src="story.js"></script><script src="moves.js"></script><script src="writer.js"></script><script src="app.js"></script>
+</body></html>
